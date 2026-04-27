@@ -12,7 +12,14 @@
     created_at TEXT NOT NULL
   )")
   (db_create DB "CREATE INDEX IF NOT EXISTS idx_user ON memories(user_id)")
-  (println "✓ DB ready"))
+  (db_create DB "CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )")
+  (db_create DB "CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, content)")
+  (println "✓ DB ready (memories + documents)"))
 
 ;; 메모리 로드
 (defn load-memory [user-id limit]
@@ -30,6 +37,30 @@
     "created_at" (now_iso)
   }))
 
+;; 문서 저장
+(defn save-doc [$title $content]
+  (do
+    (db_insert DB "documents" {
+      "title" $title
+      "content" $content
+      "created_at" (now_iso)
+    })
+    (db_insert DB "docs_fts" {
+      "title" $title
+      "content" $content
+    })))
+
+;; RAG 문서 검색
+(defn search-docs [$query]
+  (let [results (db_query DB
+    "SELECT title, content FROM docs_fts WHERE docs_fts MATCH ? LIMIT 3"
+    [$query])]
+    (if (nil? results) [] results)))
+
+;; Claude API 호출 (현재 mock, 향후 실제 호출)
+(defn call-claude [$prompt]
+  (str "🤖 AI 응답: " $prompt " (FreeLang mock mode)"))
+
 ;; 피드백 ID 생성
 (defn create-feedback-id []
   (str "fb_" (now_ms)))
@@ -37,22 +68,23 @@
 ;; 핵심 파이프라인
 (defn run-pipeline [input]
   (let [user-id (get input "user_id")
-        question (get input "question")]
-    (let [mem-rows (load-memory user-id 10)]
-      (let [sys-prompt "You are a helpful assistant. Answer in Korean."
-            mem-context (str "Previous messages: " (length mem-rows) " stored")]
-        (let [full-prompt (str sys-prompt "\n" mem-context "\n\nQ: " question)]
-          (let [answer (str "AI 응답 (mock): " question " → 메모리 " (length mem-rows) "개 사용")]
-            (do
-              (save-memory user-id "user" question)
-              (save-memory user-id "assistant" answer)
-              (let [feedback-id (create-feedback-id)]
-                {
-                  "status" "ok"
-                  "answer" answer
-                  "feedback_id" feedback-id
-                  "context_length" (length mem-rows)
-                }))))))))
+        question (get input "question")
+        mem-rows (load-memory user-id 10)
+        mem-context (str "Previous: " (length mem-rows) " msgs")
+        sys-prompt "You are a helpful assistant. Answer in Korean."
+        full-prompt (str sys-prompt "\n" mem-context "\n\nQ: " question)
+        answer (call-claude full-prompt)
+        feedback-id (create-feedback-id)]
+    (do
+      (save-memory user-id "user" question)
+      (save-memory user-id "assistant" answer)
+      (let [result {
+        "status" "ok"
+        "answer" answer
+        "feedback_id" feedback-id
+        "context_length" (length mem-rows)
+      }]
+        result))))
 
 ;; HTTP 라우트
 (server_post "/agent/query" (fn [req]
@@ -67,6 +99,14 @@
 (server_get "/health" (fn []
   (server_json {"status" "ok" "service" "agent-memory" "timestamp" (now_iso)})))
 
+(server_post "/agent/doc" (fn [req]
+  (let [body (get req :body)
+        title (get body "title")
+        content (get body "content")]
+    (do
+      (save-doc title content)
+      (server_json {"status" "saved" "title" title})))))
+
 (server_get "/" (fn []
   (server_html (str
     "<html><head><meta charset='utf-8'><title>agent-memory</title>"
@@ -74,6 +114,7 @@
     "<body><h1>🧠 Agent Memory Platform</h1>"
     "<p><strong>POST /agent/query</strong> — Query AI with memory</p>"
     "<p><strong>GET /agent/memory/:user_id</strong> — View memory</p>"
+    "<p><strong>POST /agent/doc</strong> — Save document</p>"
     "<p><strong>GET /health</strong> — Health check</p>"
     "</body></html>"))))
 
