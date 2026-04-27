@@ -1,0 +1,48 @@
+;; 장기 메모리 (SQLite)
+
+(define DB "/root/kim/agent-memory/db/memory.sqlite")
+
+(defn init-db []
+  "메모리 테이블 초기화"
+  (try
+    (db_create DB "CREATE TABLE IF NOT EXISTS memories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )")
+    (db_create DB "CREATE INDEX IF NOT EXISTS idx_user ON memories(user_id)")
+    (println "✓ Memory DB initialized")
+    (catch err (println (str "✗ DB init error: " err)))))
+
+(defn save-memory [user-id role content]
+  "메모리 저장"
+  (try
+    (db_insert DB "memories" {
+      "user_id" user-id
+      "role" role
+      "content" content
+      "created_at" (now-iso)
+    })
+    {:status "saved"}
+    (catch err {:status "error" :error (str err)})))
+
+(defn load-memory [user-id limit]
+  "사용자 메모리 조회 (최근 limit개)"
+  (try
+    (let [rows (db_query DB
+      "SELECT role, content, created_at FROM memories WHERE user_id=? ORDER BY created_at DESC LIMIT ?"
+      [user-id limit])]
+      {:status "ok" :count (length rows) :memories rows})
+    (catch err {:status "error" :memories []})))
+
+(defn clear-memory [user-id]
+  "사용자 메모리 삭제"
+  (try
+    (db_exec DB "DELETE FROM memories WHERE user_id=?" [user-id])
+    {:status "cleared"}
+    (catch err {:status "error"})))
+
+;; 초기화
+(init-db)

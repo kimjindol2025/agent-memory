@@ -1,0 +1,52 @@
+;; RAG 엔진 (cosine-sim + FTS5)
+
+(define DB "/root/kim/agent-memory/db/memory.sqlite")
+
+(defn init-rag-db []
+  "RAG 테이블 초기화"
+  (try
+    (db_create DB "CREATE TABLE IF NOT EXISTS documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT,
+      content TEXT,
+      created_at TEXT NOT NULL
+    )")
+    (db_create DB "CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, content, content='documents', content_rowid='id')")
+    (println "✓ RAG DB initialized")
+    (catch err (println (str "✗ RAG init error: " err)))))
+
+(defn add-document [title content]
+  "문서 추가"
+  (try
+    (db_insert DB "documents" {
+      "title" title
+      "content" content
+      "created_at" (now-iso)
+    })
+    {:status "added"}
+    (catch err {:status "error"})))
+
+(defn search-documents [query limit]
+  "FTS5로 문서 검색"
+  (try
+    (let [rows (db_query DB
+      "SELECT id, title, content FROM documents d WHERE d.rowid IN (
+        SELECT rowid FROM docs_fts WHERE docs_fts MATCH ?
+      ) LIMIT ?"
+      [query limit])]
+      {:status "ok" :count (length rows) :documents rows})
+    (catch err {:status "error" :documents []})))
+
+(defn rank-by-relevance [query documents]
+  "문서를 관련성으로 순위 매김 (간단한 키워드 매칭)"
+  (let [query-words (str-split (str-lower query) #" ")
+        scored (map (fn [doc]
+          (let [content-lower (str-lower (get doc "content"))
+                matches (reduce + 0 (map (fn [w] (if (str-includes content-lower w) 1 0)) query-words))]
+            (do
+              (assoc doc :score matches))))
+          documents)]
+    (sort (fn [a b] (> (get a :score) (get b :score))) scored)))
+
+;; 초기화
+(init-rag-db)

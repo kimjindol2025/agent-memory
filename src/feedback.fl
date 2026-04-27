@@ -1,0 +1,49 @@
+;; 피드백 수집
+
+(define DB "/root/kim/agent-memory/db/memory.sqlite")
+
+(defn init-feedback-db []
+  "피드백 테이블 초기화"
+  (try
+    (db_create DB "CREATE TABLE IF NOT EXISTS feedback (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      prompt_id INTEGER,
+      rating INTEGER,
+      comment TEXT,
+      created_at TEXT NOT NULL
+    )")
+    (println "✓ Feedback DB initialized")
+    (catch err (println (str "✗ Feedback init error: " err)))))
+
+(defn create-feedback-id []
+  "피드백 ID 생성 (UUID 대체)"
+  (str "fb_" (now-ms)))
+
+(defn save-feedback [feedback-id user-id prompt-id rating]
+  "피드백 저장"
+  (try
+    (db_insert DB "feedback" {
+      "id" feedback-id
+      "user_id" user-id
+      "prompt_id" prompt-id
+      "rating" rating
+      "created_at" (now-iso)
+    })
+    {:status "saved"}
+    (catch err {:status "error"})))
+
+(defn get-feedback-quality [user-id]
+  "사용자의 평균 응답 품질"
+  (try
+    (let [rows (db_query DB
+      "SELECT AVG(rating) as avg_rating, COUNT(*) as count FROM feedback WHERE user_id=?"
+      [user-id])]
+      (if (= (length rows) 0)
+        {:avg 0 :count 0}
+        (let [row (get rows 0)]
+          {:avg (get row "avg_rating") :count (get row "count")})))
+    (catch err {:avg 0 :count 0})))
+
+;; 초기화
+(init-feedback-db)

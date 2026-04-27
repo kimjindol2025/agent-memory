@@ -1,0 +1,52 @@
+;; 통합 파이프라인 (workflow_run)
+
+(defn run-query-pipeline [input]
+  "POST /agent/query를 처리하는 메인 파이프라인"
+  (do
+    (let [user-id (get input "user_id")
+          question (get input "question")]
+
+      ;; Step 1: 메모리 로드
+      (println (str "📚 Loading memory for " user-id))
+      (let [mem-result (load-memory user-id 20)]
+
+        ;; Step 2: 프롬프트 선택
+        (println "🎯 Selecting best prompt")
+        (let [prompt-result (select-best-prompt "default")
+              prompt-template (get (get prompt-result "prompt") "template")]
+
+          ;; Step 3: RAG 검색
+          (println "🔍 Searching documents")
+          (let [rag-result (search-documents question 3)
+                docs (get rag-result "documents")]
+
+            ;; Step 4: 응답 생성 (간단 버전)
+            (println "🤖 Generating response")
+            (let [answer (str "Based on " (get rag-result "count") " documents: " question)]
+
+              ;; Step 5: 메모리 저장
+              (println "💾 Saving to memory")
+              (save-memory user-id "user" question)
+              (save-memory user-id "assistant" answer)
+
+              ;; Step 6: 피드백 ID 생성
+              (let [feedback-id (create-feedback-id)]
+                (println "✓ Pipeline complete")
+
+                ;; 응답
+                {
+                  :status "ok"
+                  :answer answer
+                  :sources docs
+                  :feedback_id feedback-id
+                }))))))))))
+
+(defn format-response [result]
+  "응답 포맷팅"
+  (do
+    (println "")
+    (println "=== Response ===")
+    (println (get result :answer))
+    (println (str "Sources: " (length (get result :sources))))
+    (println (str "Feedback ID: " (get result :feedback_id)))
+    result))

@@ -1,0 +1,60 @@
+;; 프롬프트 관리 (A/B 테스트)
+
+(define DB "/root/kim/agent-memory/db/memory.sqlite")
+
+(defn init-prompt-db []
+  "프롬프트 테이블 초기화"
+  (try
+    (db_create DB "CREATE TABLE IF NOT EXISTS prompts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      template TEXT NOT NULL,
+      score REAL DEFAULT 0,
+      uses INTEGER DEFAULT 0,
+      active INTEGER DEFAULT 1,
+      created_at TEXT NOT NULL
+    )")
+    (println "✓ Prompt DB initialized")
+    (catch err (println (str "✗ Prompt init error: " err)))))
+
+(defn add-prompt [name template]
+  "프롬프트 버전 추가"
+  (try
+    (db_insert DB "prompts" {
+      "name" name
+      "version" 1
+      "template" template
+      "score" 0
+      "uses" 0
+      "active" 1
+      "created_at" (now-iso)
+    })
+    {:status "added"}
+    (catch err {:status "error"})))
+
+(defn select-best-prompt [name]
+  "가장 성능 좋은 프롬프트 선택"
+  (try
+    (let [rows (db_query DB
+      "SELECT id, template, version, score FROM prompts WHERE name=? AND active=1 ORDER BY score DESC LIMIT 1"
+      [name])]
+      (if (= (length rows) 0)
+        {:status "not-found" :template ""}
+        {:status "ok" :prompt (get rows 0)}))
+    (catch err {:status "error"})))
+
+(defn update-prompt-score [prompt-id feedback-rating]
+  "프롬프트 점수 업데이트"
+  (try
+    (do
+      (db_exec DB "UPDATE prompts SET score = score + ?, uses = uses + 1 WHERE id=?"
+        [feedback-rating prompt-id])
+      {:status "updated"})
+    (catch err {:status "error"})))
+
+;; 초기화
+(init-prompt-db)
+
+;; 기본 프롬프트 등록 (처음 1회)
+(add-prompt "default" "You are a helpful Claude assistant.")

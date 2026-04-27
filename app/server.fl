@@ -1,0 +1,38 @@
+;; agent-memory HTTP 서버 (포트 30250)
+
+;; POST /agent/query — 한 번 호출 (자동 파이프라인)
+(server_post "/agent/query" (fn []
+  (try
+    (let [body (server_req_json)]
+      (do
+        (println (str "🔔 Query: " (get body "question")))
+        (let [result (run-query-pipeline body)]
+          (server_json result))))
+    (catch err
+      (server_status 400 {:error (str err)})))))
+
+;; GET /agent/memory/:user_id — 메모리 조회
+(server_get "/agent/memory/:user_id" (fn []
+  (try
+    (let [user-id (server_req_param "user_id")
+          result (load-memory user-id 50)]
+      (server_json result))
+    (catch err
+      (server_status 400 {:error (str err)})))))
+
+;; GET /health — 헬스 체크
+(server_get "/health" (fn []
+  (server_json {:status "ok" :service "agent-memory" :timestamp (now-iso)})))
+
+;; GET / — 정보
+(server_get "/" (fn []
+  (server_html (str
+    "<html><head><title>agent-memory</title></head><body>"
+    "<h1>🧠 Agent Memory Platform</h1>"
+    "<p>Post to <code>/agent/query</code> with <code>{user_id, question}</code></p>"
+    "<p>Get memory: <code>/agent/memory/:user_id</code></p>"
+    "</body></html>"))))
+
+;; 서버 시작
+(server_start 30250)
+(println "✓ agent-memory listening on http://localhost:30250")
