@@ -1,22 +1,83 @@
-;; agent-memory HTTP 서버 (포트 30250)
+;; agent-memory 통합 서버
 
-;; POST /agent/query
-(server_post "/agent/query" (fn []
-  (let [body (server_req_json)]
-    (server_json {:answer "test" :feedback_id "fb_123"}))))
+(define DB "/root/kim/agent-memory/db/memory.sqlite")
 
-;; GET /agent/memory/:user_id
-(server_get "/agent/memory/:user_id" (fn []
-  (server_json {:memories []})))
+;; DB 초기화
+(defn init-db []
+  (db_create DB "CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )")
+  (db_create DB "CREATE INDEX IF NOT EXISTS idx_user ON memories(user_id)")
+  (println "✓ DB ready"))
 
-;; GET /health
+;; 메모리 로드
+(defn load-memory [user-id limit]
+  (let [rows (db_query DB
+    "SELECT role, content, created_at FROM memories WHERE user_id=? ORDER BY created_at DESC LIMIT ?"
+    [user-id limit])]
+    (if (nil? rows) [] rows)))
+
+;; 메모리 저장
+(defn save-memory [user-id role content]
+  (db_insert DB "memories" {
+    "user_id" user-id
+    "role" role
+    "content" content
+    "created_at" (now_iso)
+  }))
+
+;; 피드백 ID 생성
+(defn create-feedback-id []
+  (str "fb_" (now_ms)))
+
+;; 핵심 파이프라인
+(defn run-pipeline [input]
+  (let [user-id (get input "user_id")
+        question (get input "question")]
+    (let [mem-rows (load-memory user-id 10)]
+      (let [sys-prompt "You are a helpful assistant. Answer in Korean."
+            mem-context (str "Previous messages: " (length mem-rows) " stored")]
+        (let [full-prompt (str sys-prompt "\n" mem-context "\n\nQ: " question)]
+          (let [answer (str "AI 응답 (mock): " question " → 메모리 " (length mem-rows) "개 사용")]
+            (do
+              (save-memory user-id "user" question)
+              (save-memory user-id "assistant" answer)
+              (let [feedback-id (create-feedback-id)]
+                {
+                  "status" "ok"
+                  "answer" answer
+                  "feedback_id" feedback-id
+                  "context_length" (length mem-rows)
+                }))))))))
+
+;; HTTP 라우트
+(server_post "/agent/query" (fn [req]
+  (let [body (get req :body)]
+    (server_json (run-pipeline body)))))
+
+(server_get "/agent/memory/:user_id" (fn [req]
+  (let [user-id (get (get req :params) "user_id")
+        rows (load-memory user-id 50)]
+    (server_json {"memories" rows "count" (length rows)}))))
+
 (server_get "/health" (fn []
-  (server_json {:status "ok" :service "agent-memory"})))
+  (server_json {"status" "ok" "service" "agent-memory" "timestamp" (now_iso)})))
 
-;; GET /
 (server_get "/" (fn []
-  (server_html "<h1>🧠 Agent Memory</h1><p>Ready</p>")))
+  (server_html (str
+    "<html><head><meta charset='utf-8'><title>agent-memory</title>"
+    "<style>body{font-family:Arial;margin:20px}</style></head>"
+    "<body><h1>🧠 Agent Memory Platform</h1>"
+    "<p><strong>POST /agent/query</strong> — Query AI with memory</p>"
+    "<p><strong>GET /agent/memory/:user_id</strong> — View memory</p>"
+    "<p><strong>GET /health</strong> — Health check</p>"
+    "</body></html>"))))
 
-;; 서버 시작
+;; 초기화 + 시작
+(init-db)
 (server_start 30250)
 (println "✓ agent-memory listening on http://localhost:30250")
