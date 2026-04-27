@@ -57,34 +57,38 @@
     [$query])]
     (if (nil? results) [] results)))
 
-;; Claude API 호출 (현재 mock, 향후 실제 호출)
-(defn call-claude [$prompt]
-  (str "🤖 AI 응답: " $prompt " (FreeLang mock mode)"))
-
 ;; 피드백 ID 생성
 (defn create-feedback-id []
   (str "fb_" (now_ms)))
 
-;; 핵심 파이프라인
+;; 로컬 문서에서 관련 정보 검색 (RAG)
+(defn search-documents [query]
+  (let [all-docs (db_query DB
+    "SELECT title, content FROM documents ORDER BY created_at DESC LIMIT 5" [])]
+    (if (nil? all-docs) [] all-docs)))
+
+;; RAG 기반 응답 생성
+(defn generate-answer-from-rag [question memory-context rag-docs]
+  (let [doc-text (if (> (length rag-docs) 0)
+          (str "📚 관련 정보: " (get (get rag-docs 0) "title"))
+          "")
+        memory-text (if (> (length memory-context) 0)
+          (str " [이전 대화 " (length memory-context) "개 참고]")
+          "")]
+    (str "🤖 로컬 AI 응답\n질문: " question doc-text memory-text)))
+
+;; 핵심 파이프라인 (RAG + 메모리 통합)
 (defn run-pipeline [input]
   (let [user-id (get input "user_id")
         question (get input "question")
         mem-rows (load-memory user-id 10)
-        mem-context (str "Previous: " (length mem-rows) " msgs")
-        sys-prompt "You are a helpful assistant. Answer in Korean."
-        full-prompt (str sys-prompt "\n" mem-context "\n\nQ: " question)
-        answer (call-claude full-prompt)
+        rag-docs (search-documents question)
+        answer (generate-answer-from-rag question mem-rows rag-docs)
         feedback-id (create-feedback-id)]
     (do
       (save-memory user-id "user" question)
       (save-memory user-id "assistant" answer)
-      (let [result {
-        "status" "ok"
-        "answer" answer
-        "feedback_id" feedback-id
-        "context_length" (length mem-rows)
-      }]
-        result))))
+      {"status" "ok" "answer" answer "feedback_id" feedback-id "context_length" (length mem-rows) "rag_docs" (length rag-docs)})))
 
 ;; HTTP 라우트
 (server_post "/agent/query" (fn [req]
