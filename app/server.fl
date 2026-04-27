@@ -1,37 +1,21 @@
 ;; agent-memory HTTP 서버 (포트 30250)
 
-;; POST /agent/query — 한 번 호출 (자동 파이프라인)
+;; POST /agent/query
 (server_post "/agent/query" (fn []
-  (try
-    (let [body (server_req_json)]
-      (do
-        (println (str "🔔 Query: " (get body "question")))
-        (let [result (run-query-pipeline body)]
-          (server_json result))))
-    (catch err
-      (server_status 400 {:error (str err)})))))
+  (let [body (server_req_json)]
+    (server_json {:answer "test" :feedback_id "fb_123"}))))
 
-;; GET /agent/memory/:user_id — 메모리 조회
+;; GET /agent/memory/:user_id
 (server_get "/agent/memory/:user_id" (fn []
-  (try
-    (let [user-id (server_req_param "user_id")
-          result (load-memory user-id 50)]
-      (server_json result))
-    (catch err
-      (server_status 400 {:error (str err)})))))
+  (server_json {:memories []})))
 
-;; GET /health — 헬스 체크
+;; GET /health
 (server_get "/health" (fn []
-  (server_json {:status "ok" :service "agent-memory" :timestamp (now-iso)})))
+  (server_json {:status "ok" :service "agent-memory"})))
 
-;; GET / — 정보
+;; GET /
 (server_get "/" (fn []
-  (server_html (str
-    "<html><head><title>agent-memory</title></head><body>"
-    "<h1>🧠 Agent Memory Platform</h1>"
-    "<p>Post to <code>/agent/query</code> with <code>{user_id, question}</code></p>"
-    "<p>Get memory: <code>/agent/memory/:user_id</code></p>"
-    "</body></html>"))))
+  (server_html "<h1>🧠 Agent Memory</h1><p>Ready</p>")))
 
 ;; 서버 시작
 (server_start 30250)
