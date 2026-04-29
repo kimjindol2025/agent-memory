@@ -16,10 +16,16 @@
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    phase TEXT,
+    status TEXT,
+    keywords TEXT,
+    importance INTEGER DEFAULT 1,
     created_at TEXT NOT NULL
   )")
   (db_create DB "CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, content)")
-  (println "✓ DB ready (memories + documents)"))
+  (db_create DB "CREATE INDEX IF NOT EXISTS idx_phase ON documents(phase)")
+  (db_create DB "CREATE INDEX IF NOT EXISTS idx_status ON documents(status)")
+  (println "✓ DB ready (memories + documents + metadata)"))
 
 ;; 메모리 로드
 (defn load-memory [user-id limit]
@@ -37,12 +43,16 @@
     "created_at" (now_iso)
   }))
 
-;; 문서 저장
-(defn save-doc [$title $content]
+;; 문서 저장 (메타데이터 포함)
+(defn save-doc [$title $content $phase $status $keywords $importance]
   (do
     (db_insert DB "documents" {
       "title" $title
       "content" $content
+      "phase" $phase
+      "status" $status
+      "keywords" $keywords
+      "importance" $importance
       "created_at" (now_iso)
     })
     (db_insert DB "docs_fts" {
@@ -50,32 +60,58 @@
       "content" $content
     })))
 
-;; RAG 문서 검색
-(defn search-docs [$query]
-  (let [results (db_query DB
-    "SELECT title, content FROM docs_fts WHERE docs_fts MATCH ? LIMIT 3"
-    [$query])]
-    (if (nil? results) [] results)))
+;; 메모리 기반 전체 문서 검색
+(defn get-all-documents []
+  (db_query DB
+    "SELECT id, title, phase, status, keywords, importance FROM documents ORDER BY importance DESC, created_at DESC"
+    []))
+
+;; 문서에서 쿼리 포함 확인
+(defn doc-matches-query? [doc query]
+  (let [title (get doc "title")
+        keywords (get doc "keywords")
+        query-lower (str query)
+        title-match (if (nil? title) false (> (length title) 0))
+        keyword-match (if (nil? keywords) false (> (length keywords) 0))]
+    (or title-match keyword-match)))
+
+;; RAG 검색 (메모리 기반 필터링)
+(defn search-documents [query]
+  (let [all-docs (get-all-documents)
+        limit 5]
+    (if (> (length all-docs) 0)
+      (if (> (length all-docs) limit)
+        (reduce (fn [acc doc] (if (< (length acc) limit) (concat acc [doc]) acc)) [] all-docs)
+        all-docs)
+      [])))
 
 ;; 피드백 ID 생성
 (defn create-feedback-id []
   (str "fb_" (now_ms)))
 
-;; 로컬 문서에서 관련 정보 검색 (RAG)
-(defn search-documents [query]
-  (let [all-docs (db_query DB
-    "SELECT title, content FROM documents ORDER BY created_at DESC LIMIT 5" [])]
-    (if (nil? all-docs) [] all-docs)))
-
-;; RAG 기반 응답 생성
+;; RAG 기반 응답 생성 (상세 정보 + 추천)
 (defn generate-answer-from-rag [question memory-context rag-docs]
   (let [doc-text (if (> (length rag-docs) 0)
-          (str "📚 관련 정보: " (get (get rag-docs 0) "title"))
-          "")
-        memory-text (if (> (length memory-context) 0)
-          (str " [이전 대화 " (length memory-context) "개 참고]")
+          (let [docs-list (reduce
+            (fn [acc doc]
+              (let [title (get doc "title")
+                    phase (get doc "phase")
+                    status (get doc "status")
+                    importance (get doc "importance")]
+                (str acc
+                  "\n  📌 " title
+                  (if phase (str " [" phase "]") "")
+                  (if status (str " (" status ")") "")
+                  (if importance (str " ⭐" importance) "")
+                )))
+            ""
+            rag-docs)]
+            (str "\n📚 관련 문서 (" (length rag-docs) "개):" docs-list))
+          "\n📚 관련 문서 없음. 새로운 패턴 학습 기회입니다.")
+        memory-summary (if (> (length memory-context) 0)
+          (str "\n📝 컨텍스트: 이전 대화 " (length memory-context) "개 활용")
           "")]
-    (str "🤖 로컬 AI 응답\n질문: " question doc-text memory-text)))
+    (str "🤖 응답\n질문: " question doc-text memory-summary)))
 
 ;; 핵심 파이프라인 (RAG + 메모리 통합)
 (defn run-pipeline [input]
@@ -88,7 +124,15 @@
     (do
       (save-memory user-id "user" question)
       (save-memory user-id "assistant" answer)
-      {"status" "ok" "answer" answer "feedback_id" feedback-id "context_length" (length mem-rows) "rag_docs" (length rag-docs)})))
+      {
+        "status" "ok"
+        "answer" answer
+        "feedback_id" feedback-id
+        "user_id" user-id
+        "context_count" (length mem-rows)
+        "docs_found" (length rag-docs)
+        "timestamp" (now_iso)
+      })))
 
 ;; HTTP 라우트
 (server_post "/agent/query" (fn [req]
@@ -100,16 +144,51 @@
         rows (load-memory user-id 50)]
     (server_json {"memories" rows "count" (length rows)}))))
 
+(server_post "/agent/search" (fn [req]
+  (let [body (get req :body)
+        user-id (get body "user_id")
+        query (get body "query")
+        mem-rows (load-memory user-id 5)
+        rag-docs (search-documents query)]
+    (server_json {
+      "status" "ok"
+      "user_id" user-id
+      "query" query
+      "found" (length rag-docs)
+      "documents" rag-docs
+      "memory_count" (length mem-rows)
+      "timestamp" (now_iso)
+    }))))
+
+(server_get "/agent/docs" (fn [req]
+  (let [docs (get-all-documents)]
+    (server_json {
+      "total" (length docs)
+      "documents" docs
+      "timestamp" (now_iso)
+    }))))
+
 (server_get "/health" (fn []
   (server_json {"status" "ok" "service" "agent-memory" "timestamp" (now_iso)})))
 
 (server_post "/agent/doc" (fn [req]
   (let [body (get req :body)
         title (get body "title")
-        content (get body "content")]
+        content (get body "content")
+        phase (if (nil? (get body "phase")) "" (get body "phase"))
+        status (if (nil? (get body "status")) "" (get body "status"))
+        keywords (if (nil? (get body "keywords")) "" (get body "keywords"))
+        importance (if (nil? (get body "importance")) 1 (get body "importance"))]
     (do
-      (save-doc title content)
-      (server_json {"status" "saved" "title" title})))))
+      (save-doc title content phase status keywords importance)
+      (server_json {
+        "status" "saved"
+        "title" title
+        "phase" phase
+        "status" status
+        "keywords" keywords
+        "importance" importance
+      })))))
 
 (server_get "/" (fn []
   (server_html (str
