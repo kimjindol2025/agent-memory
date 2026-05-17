@@ -1,0 +1,23 @@
+FREEDOC {
+  version: 1
+  spec: "2026-05"
+}
+
+IDENTITY {
+  what: agent-memory
+  domain: ai-system
+  lang: nodejs
+}
+
+POSITION {
+  status: in_progress
+  current: production
+}
+
+MAP {
+  entry: index.js
+}
+
+FIXED {
+  port: 30250
+}
